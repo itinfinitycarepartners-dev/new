@@ -7135,18 +7135,31 @@ const AdminPanel = () => {
       const body=await response.json();
       if(!response.ok||body.success!==true||!Array.isArray(body.users))
         throw new Error(body.message||`Users list HTTP ${response.status}`);
+      // Normalize identity more strictly than display text: trim whitespace,
+      // lowercase, and collapse duplicate rows from both the current page and
+      // previously loaded pages. Backend pagination is also grouped by this key.
+      const canonicalKey=value=>String(value||'').normalize('NFKC').trim().toLowerCase();
       const prior=append?(departmentUsersCacheRef.current.all||[]):[];
-      const merged=new Map(prior.map(u=>[String(u.email).toLowerCase(),u]));
-      body.users.forEach(u=>{
-        const email=String(u.email).toLowerCase();
-        const prior=merged.get(email);
-        const previousName=String(prior?.name||'').trim();
+      const merged=new Map();
+      const mergeDirectoryRow=u=>{
+        const email=canonicalKey(u?.email);
+        if(!email||!email.includes('@'))return;
+        const previous=merged.get(email);
+        const previousName=String(previous?.name||'').trim();
         const backendName=String(u.name||'').trim();
-        const looksLikeUsername=n=>n===email.split('@')[0]||n===email;
-        const bestName=(!looksLikeUsername(backendName)&&backendName) ? backendName :
-          (!looksLikeUsername(previousName)&&previousName ? previousName : backendName);
-        merged.set(email,{...prior,...u,name:bestName||backendName});
-      });
+        const looksLikeUsername=n=>!n||n===email.split('@')[0]||n===email;
+        const bestName=!looksLikeUsername(backendName)?backendName:
+          (!looksLikeUsername(previousName)?previousName:backendName);
+        const oldOrder=Number(previous?.departmentStageOrder||0);
+        const newOrder=Number(u.departmentStageOrder||0);
+        // Keep the furthest verified pipeline stage when duplicate legacy
+        // rows are encountered; never create a second department profile.
+        const preferIncoming=newOrder>oldOrder || (!previous && Boolean(u));
+        const selected=preferIncoming?{...previous,...u}:{...u,...previous};
+        merged.set(email,{...selected,email,name:bestName||selected.name||email.split('@')[0]});
+      };
+      prior.forEach(mergeDirectoryRow);
+      body.users.forEach(mergeDirectoryRow);
       const allUsers=[...merged.values()];
       const next={all:allUsers,recruiting:allUsers.filter(u=>String(u.department||'').toLowerCase()==='recruiting'),
         immigration:allUsers.filter(u=>String(u.department||'').toLowerCase()==='immigration'),
