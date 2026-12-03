@@ -1190,7 +1190,7 @@ export default function Documents() {
         );
       const resolvedDestination =
         selectedDepartment === "Recruiting"
-          ? (category?.defaultDestination === "both" ? "both" : "recruit")
+          ? (category?.defaultDestination === "both" ? "both" : category?.defaultDestination === "crm" ? "crm" : "recruit")
           : ["Immigration", "Deployment"].includes(selectedDepartment)
             ? "crm"
             : category?.defaultDestination === "both"
