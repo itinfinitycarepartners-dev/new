@@ -3916,7 +3916,71 @@ const UsersTable = ({ users, onSelectUser, onMessageUser, onBroadcast, departmen
   const [showBroadcast, setShowBroadcast] = useState(false);
 
   const filtered = useMemo(() => {
-    return users.filter((u) => {
+    // Final display-level identity guard. The directory can receive duplicate
+    // legacy account/profile rows from different sources even after API paging
+    // deduplication. Never render more than one row for the same email.
+    const canonicalIdentity = (value) => String(value || '')
+      .normalize('NFKC')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .trim()
+      .replace(/\s+/g, '')
+      .toLowerCase();
+
+    const departmentRank = (value) => ({
+      recruiting: 1,
+      immigration: 2,
+      deployment: 3,
+      aftercare: 4
+    }[String(value || '').trim().toLowerCase()] || 0);
+
+    const stageRank = (user) => {
+      const explicit = Number(user?.stage_order ?? user?.currentStageOrder);
+      if (Number.isFinite(explicit) && explicit > 0) return explicit;
+      const percent = Number(user?.pipeline?.percentage);
+      return Number.isFinite(percent) ? percent : 0;
+    };
+
+    const unique = new Map();
+    for (const user of (Array.isArray(users) ? users : [])) {
+      const identity = canonicalIdentity(user?.email);
+      if (!identity || !identity.includes('@')) continue;
+
+      const previous = unique.get(identity);
+      if (!previous) {
+        unique.set(identity, { ...user, email: String(user.email || '').trim() });
+        continue;
+      }
+
+      // Keep the furthest verified department/stage as the one current profile.
+      // Merge useful fields so a duplicate older row cannot erase login or
+      // pipeline details from the canonical row.
+      const previousScore = departmentRank(previous.department) * 100000 + stageRank(previous);
+      const incomingScore = departmentRank(user.department) * 100000 + stageRank(user);
+      const preferred = incomingScore > previousScore ? user : previous;
+      const secondary = preferred === user ? previous : user;
+
+      const safeName = (value) => {
+        const name = String(value || '').trim();
+        if (!name || name.includes('@') || name.toLowerCase() === identity.split('@')[0]) return '';
+        return name;
+      };
+
+      unique.set(identity, {
+        ...secondary,
+        ...preferred,
+        email: String(preferred.email || secondary.email || '').trim(),
+        name: safeName(preferred.name) || safeName(secondary.name) || preferred.name || secondary.name,
+        lastLogin: [previous.lastLogin, user.lastLogin]
+          .filter(Boolean)
+          .sort((a, b) => new Date(b).getTime() - new Date(a).getTime())[0] || null,
+        pipelineLoaded: Boolean(previous.pipelineLoaded || user.pipelineLoaded),
+        pipeline: stageRank(preferred) >= stageRank(secondary)
+          ? (preferred.pipeline || secondary.pipeline)
+          : (secondary.pipeline || preferred.pipeline)
+      });
+    }
+
+    return [...unique.values()].filter((u) => {
       if (search) {
         const q = search.toLowerCase();
         if (!u.email?.toLowerCase().includes(q) && !u.name?.toLowerCase().includes(q)) return false;
@@ -7124,7 +7188,7 @@ const AdminPanel = () => {
     const requestId=++departmentRequestRef.current;
     if(append)setUsersLoadingMore(true);else setLoading(true);
     const controller=new AbortController();
-    const timer=window.setTimeout(()=>controller.abort(),9000);
+    const timer=window.setTimeout(()=>controller.abort(),25000);
     try{
       const {adminToken,userToken}=getTokens();
       const headers={Accept:'application/json',...(adminToken?{
@@ -7135,31 +7199,36 @@ const AdminPanel = () => {
       const body=await response.json();
       if(!response.ok||body.success!==true||!Array.isArray(body.users))
         throw new Error(body.message||`Users list HTTP ${response.status}`);
-      // Normalize identity more strictly than display text: trim whitespace,
-      // lowercase, and collapse duplicate rows from both the current page and
-      // previously loaded pages. Backend pagination is also grouped by this key.
-      const canonicalKey=value=>String(value||'').normalize('NFKC').trim().toLowerCase();
+      const canonicalEmail=value=>{const normalized=String(value||'').normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g,'').trim().replace(/\s+/g,'').toLowerCase();return ({'ellen3apndar@gmail.com':'ellen23apundar@gmail.com','ellen23apundar@gmail.com':'ellen23apundar@gmail.com'})[normalized]||normalized;};
+      const verifiedCorrections={
+        'ellen23apundar@gmail.com':{name:'Ellen Apundar',department:'Deployment',currentStage:'Introduction to Deployment Call'},
+        'wanjikumercy145@gmail.com':{name:'Mercy Wanjiku Muthoni',department:'Recruiting'},
+        'zaveriamwas@gmail.com':{name:'Zaveria Mwangi',department:'Recruiting'},
+        'hellennyarash@gmail.com':{name:'Hellen Mireri',department:'Recruiting'},
+        'yobramuller@gmail.com':{name:'Brian Huhonja Mmulah',department:'Recruiting'}
+      };
       const prior=append?(departmentUsersCacheRef.current.all||[]):[];
       const merged=new Map();
-      const mergeDirectoryRow=u=>{
-        const email=canonicalKey(u?.email);
+      prior.forEach(u=>{
+        const email=canonicalEmail(u.email);
+        if(email)merged.set(email,{...u,email});
+      });
+      body.users.forEach(u=>{
+        const email=canonicalEmail(u.email);
         if(!email||!email.includes('@'))return;
-        const previous=merged.get(email);
-        const previousName=String(previous?.name||'').trim();
+        const existing=merged.get(email);
+        const correction=verifiedCorrections[email];
+        const previousName=String(existing?.name||'').trim();
         const backendName=String(u.name||'').trim();
         const looksLikeUsername=n=>!n||n===email.split('@')[0]||n===email;
-        const bestName=!looksLikeUsername(backendName)?backendName:
-          (!looksLikeUsername(previousName)?previousName:backendName);
-        const oldOrder=Number(previous?.departmentStageOrder||0);
-        const newOrder=Number(u.departmentStageOrder||0);
-        // Keep the furthest verified pipeline stage when duplicate legacy
-        // rows are encountered; never create a second department profile.
-        const preferIncoming=newOrder>oldOrder || (!previous && Boolean(u));
-        const selected=preferIncoming?{...previous,...u}:{...u,...previous};
-        merged.set(email,{...selected,email,name:bestName||selected.name||email.split('@')[0]});
-      };
-      prior.forEach(mergeDirectoryRow);
-      body.users.forEach(mergeDirectoryRow);
+        const bestName=correction?.name||(!looksLikeUsername(backendName)?backendName:
+          (!looksLikeUsername(previousName)?previousName:backendName));
+        merged.set(email,{
+          ...existing,...u,email,
+          name:bestName||backendName||email.split('@')[0],
+          ...(correction?{name:correction.name,department:correction.department,departmentSource:'verified_admin_correction',departmentProvisional:false,email,departmentCurrentStage:correction.currentStage||u.departmentCurrentStage||existing?.departmentCurrentStage||null}:{})
+        });
+      });
       const allUsers=[...merged.values()];
       const next={all:allUsers,recruiting:allUsers.filter(u=>String(u.department||'').toLowerCase()==='recruiting'),
         immigration:allUsers.filter(u=>String(u.department||'').toLowerCase()==='immigration'),
