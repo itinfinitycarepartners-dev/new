@@ -3916,71 +3916,7 @@ const UsersTable = ({ users, onSelectUser, onMessageUser, onBroadcast, departmen
   const [showBroadcast, setShowBroadcast] = useState(false);
 
   const filtered = useMemo(() => {
-    // Final display-level identity guard. The directory can receive duplicate
-    // legacy account/profile rows from different sources even after API paging
-    // deduplication. Never render more than one row for the same email.
-    const canonicalIdentity = (value) => String(value || '')
-      .normalize('NFKC')
-      .replace(/[\u200B-\u200D\uFEFF]/g, '')
-      .trim()
-      .replace(/\s+/g, '')
-      .toLowerCase();
-
-    const departmentRank = (value) => ({
-      recruiting: 1,
-      immigration: 2,
-      deployment: 3,
-      aftercare: 4
-    }[String(value || '').trim().toLowerCase()] || 0);
-
-    const stageRank = (user) => {
-      const explicit = Number(user?.stage_order ?? user?.currentStageOrder);
-      if (Number.isFinite(explicit) && explicit > 0) return explicit;
-      const percent = Number(user?.pipeline?.percentage);
-      return Number.isFinite(percent) ? percent : 0;
-    };
-
-    const unique = new Map();
-    for (const user of (Array.isArray(users) ? users : [])) {
-      const identity = canonicalIdentity(user?.email);
-      if (!identity || !identity.includes('@')) continue;
-
-      const previous = unique.get(identity);
-      if (!previous) {
-        unique.set(identity, { ...user, email: String(user.email || '').trim() });
-        continue;
-      }
-
-      // Keep the furthest verified department/stage as the one current profile.
-      // Merge useful fields so a duplicate older row cannot erase login or
-      // pipeline details from the canonical row.
-      const previousScore = departmentRank(previous.department) * 100000 + stageRank(previous);
-      const incomingScore = departmentRank(user.department) * 100000 + stageRank(user);
-      const preferred = incomingScore > previousScore ? user : previous;
-      const secondary = preferred === user ? previous : user;
-
-      const safeName = (value) => {
-        const name = String(value || '').trim();
-        if (!name || name.includes('@') || name.toLowerCase() === identity.split('@')[0]) return '';
-        return name;
-      };
-
-      unique.set(identity, {
-        ...secondary,
-        ...preferred,
-        email: String(preferred.email || secondary.email || '').trim(),
-        name: safeName(preferred.name) || safeName(secondary.name) || preferred.name || secondary.name,
-        lastLogin: [previous.lastLogin, user.lastLogin]
-          .filter(Boolean)
-          .sort((a, b) => new Date(b).getTime() - new Date(a).getTime())[0] || null,
-        pipelineLoaded: Boolean(previous.pipelineLoaded || user.pipelineLoaded),
-        pipeline: stageRank(preferred) >= stageRank(secondary)
-          ? (preferred.pipeline || secondary.pipeline)
-          : (secondary.pipeline || preferred.pipeline)
-      });
-    }
-
-    return [...unique.values()].filter((u) => {
+    return users.filter((u) => {
       if (search) {
         const q = search.toLowerCase();
         if (!u.email?.toLowerCase().includes(q) && !u.name?.toLowerCase().includes(q)) return false;
@@ -5327,6 +5263,40 @@ const receiptCandidateDisplayName = (email, directoryItem, report, zohoNames = {
     : 'Name unavailable';
 };
 
+
+const adminReceiptDisplayLabel = receipt => {
+  const clean=value=>String(value||"").trim().replace(/\s+/g," ");
+  const key=value=>clean(value).toLowerCase().replace(/[^a-z0-9]+/g,"_").replace(/^_+|_+$/g,"");
+  const labels={
+    visa_screen:"VISA Screen",nclex_exam:"NCLEX Exam Fee",
+    nclex_scheduling:"NCLEX Exam Scheduling Fee",green_card:"Green Card",
+    license_endorsement:"Licensure Application",nursys:"NURSYS",
+    ces_report:"CES Report",english_exam:"English Exam",
+    fingerprints:"Background / Fingerprinting",medical_exam:"Medical Exam",
+    dependent_visa_fee:"Dependent VISA Fee Bill",
+    dependents_after_i140:"Dependents Added after I-140",
+    housing_stipend:"One-time Housing Stipend"
+  };
+  const id=key(receipt?.category_id);
+  if(labels[id])return labels[id];
+  const label=clean(receipt?.category_label);
+  if(label && !["receipt","receipts","other","document","documents","upload","file"].includes(key(label)))
+    return labels[key(label)]||label;
+  const filename=clean(receipt?.original_name||receipt?.document_name);
+  const stem=key(filename.replace(/\.[^.]+$/,""));
+  if(/visa.?screen|cgfns/.test(stem))return "VISA Screen";
+  if(/pte|english.?exam/.test(stem))return "English Exam";
+  if(/pearson.?vue/.test(stem)&&/schedul|schedule/.test(stem))return "NCLEX Exam Scheduling Fee";
+  if(/pearson.?vue/.test(stem)||/nclex.*(fee|exam|registration)|registration.*nclex/.test(stem))return "NCLEX Exam Fee";
+  if(/nclex.*(schedul|booking)|schedul.*nclex/.test(stem))return "NCLEX Exam Scheduling Fee";
+  if(/ces/.test(stem))return "CES Report";
+  if(/green.?card/.test(stem))return "Green Card";
+  if(/nursys/.test(stem))return "NURSYS";
+  if(/fingerprint|background/.test(stem))return "Background / Fingerprinting";
+  if(/medical/.test(stem))return "Medical Exam";
+  return label || "Receipt type not recorded";
+};
+
 const AdminReceiptsPanel = () => {
   const [receipts, setReceipts] = useState([]);
   const [receiptsNextPage,setReceiptsNextPage]=useState(null);
@@ -6019,9 +5989,7 @@ const AdminReceiptsPanel = () => {
                   <div className="grid gap-4 md:grid-cols-[1.2fr_0.8fr_0.8fr_auto] md:items-end">
                     <div>
                       <p className="font-semibold">
-                        {receipt.category_label ||
-                          receipt.category_id ||
-                          "Receipt"}
+                        {adminReceiptDisplayLabel(receipt)}
                       </p>
                       <p className="text-xs text-gray-500">
                         {receipt.original_name ||
@@ -7188,7 +7156,7 @@ const AdminPanel = () => {
     const requestId=++departmentRequestRef.current;
     if(append)setUsersLoadingMore(true);else setLoading(true);
     const controller=new AbortController();
-    const timer=window.setTimeout(()=>controller.abort(),25000);
+    const timer=window.setTimeout(()=>controller.abort(),9000);
     try{
       const {adminToken,userToken}=getTokens();
       const headers={Accept:'application/json',...(adminToken?{
@@ -7199,35 +7167,17 @@ const AdminPanel = () => {
       const body=await response.json();
       if(!response.ok||body.success!==true||!Array.isArray(body.users))
         throw new Error(body.message||`Users list HTTP ${response.status}`);
-      const canonicalEmail=value=>{const normalized=String(value||'').normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g,'').trim().replace(/\s+/g,'').toLowerCase();return ({'ellen3apndar@gmail.com':'ellen23apundar@gmail.com','ellen23apundar@gmail.com':'ellen23apundar@gmail.com'})[normalized]||normalized;};
-      const verifiedCorrections={
-        'ellen23apundar@gmail.com':{name:'Ellen Apundar',department:'Deployment',currentStage:'Introduction to Deployment Call'},
-        'wanjikumercy145@gmail.com':{name:'Mercy Wanjiku Muthoni',department:'Recruiting'},
-        'zaveriamwas@gmail.com':{name:'Zaveria Mwangi',department:'Recruiting'},
-        'hellennyarash@gmail.com':{name:'Hellen Mireri',department:'Recruiting'},
-        'yobramuller@gmail.com':{name:'Brian Huhonja Mmulah',department:'Recruiting'}
-      };
       const prior=append?(departmentUsersCacheRef.current.all||[]):[];
-      const merged=new Map();
-      prior.forEach(u=>{
-        const email=canonicalEmail(u.email);
-        if(email)merged.set(email,{...u,email});
-      });
+      const merged=new Map(prior.map(u=>[String(u.email).toLowerCase(),u]));
       body.users.forEach(u=>{
-        const email=canonicalEmail(u.email);
-        if(!email||!email.includes('@'))return;
-        const existing=merged.get(email);
-        const correction=verifiedCorrections[email];
-        const previousName=String(existing?.name||'').trim();
+        const email=String(u.email).toLowerCase();
+        const prior=merged.get(email);
+        const previousName=String(prior?.name||'').trim();
         const backendName=String(u.name||'').trim();
-        const looksLikeUsername=n=>!n||n===email.split('@')[0]||n===email;
-        const bestName=correction?.name||(!looksLikeUsername(backendName)?backendName:
-          (!looksLikeUsername(previousName)?previousName:backendName));
-        merged.set(email,{
-          ...existing,...u,email,
-          name:bestName||backendName||email.split('@')[0],
-          ...(correction?{name:correction.name,department:correction.department,departmentSource:'verified_admin_correction',departmentProvisional:false,email,departmentCurrentStage:correction.currentStage||u.departmentCurrentStage||existing?.departmentCurrentStage||null}:{})
-        });
+        const looksLikeUsername=n=>n===email.split('@')[0]||n===email;
+        const bestName=(!looksLikeUsername(backendName)&&backendName) ? backendName :
+          (!looksLikeUsername(previousName)&&previousName ? previousName : backendName);
+        merged.set(email,{...prior,...u,name:bestName||backendName});
       });
       const allUsers=[...merged.values()];
       const next={all:allUsers,recruiting:allUsers.filter(u=>String(u.department||'').toLowerCase()==='recruiting'),

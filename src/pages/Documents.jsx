@@ -1259,32 +1259,22 @@ export default function Documents() {
           category.crmFieldApiName
         );
       }
-      if (
-        selectedDepartment === "Deployment" &&
-        selectedCategory === "expense-report"
-      ) {
-        const receipt =
-          DEPLOYMENT_RECEIPT_TYPES.find(
-            item =>
-              item.id === selectedReceiptType
-          );
-        formData.append(
-          "receipt_category",
-          selectedReceiptType
+      // Receipt type is required for EVERY expense-report upload, regardless
+      // of which workflow department the candidate selected. Previously this
+      // metadata was appended only for Deployment, so other department uploads
+      // entered the Admin Receipts queue with category_label="Receipts".
+      if (selectedCategory === "expense-report") {
+        const receipt = DEPLOYMENT_RECEIPT_TYPES.find(
+          item => item.id === selectedReceiptType
         );
-        formData.append(
-          "receipt_category_label",
-          receipt?.label ||
-          selectedReceiptType
-        );
-        formData.append(
-          "library_category",
-          "expense-report"
-        );
-        formData.append(
-          "uploaded_via",
-          "documents"
-        );
+        if (!receipt) {
+          throw new Error("Select the receipt type before uploading.");
+        }
+        formData.set("document_type", receipt.label);
+        formData.append("receipt_category", receipt.id);
+        formData.append("receipt_category_label", receipt.label);
+        formData.append("library_category", "expense-report");
+        formData.append("uploaded_via", "documents");
       }
       setUploading(
         true
